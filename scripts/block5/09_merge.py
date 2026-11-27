@@ -5,18 +5,21 @@ Environmental Monitoring and Data Analysis · Block 5 · University of Freiburg
 
 Outputs:
     data/processed/site_static.csv
-        One row per tower: WorldClim temperature and precipitation normals.
+        One row per tower: WorldClim bioclimatic variables.
 
     data/processed/site_daily.csv
-        One row per tower and day: FLUXNET daily measurements + MODIS NDVI/EVI.
+        One row per tower and day:
+        FLUXNET daily measurements + MODIS NDVI/EVI
+        + WorldClim monthly temperature and precipitation.
 
 Join keys:
     Static: site_id
     Daily:  site_id + date
+    Monthly climate: site_id + calendar month
 
 Packages: pip install pandas numpy
 
-Run: python3 scripts/block5/09_merge.py --student 07
+Run: python scripts/block5/09_merge.py --student 33
 """
 
 import re
@@ -28,6 +31,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from block5_sites import get_my_sites, parse_args, say  # noqa: E402
+
 
 args = parse_args("Merge FLUXNET, MODIS and WorldClim data")
 sites = get_my_sites(args.student, args.sites)
@@ -41,7 +45,7 @@ def read_if(path):
     return pd.read_csv(path) if Path(path).exists() else None
 
 
-# ---- 1. Static table: WorldClim -----------------------------------------------
+# ---- 1. Static table: WorldClim bioclimatic variables -------------------------
 
 static = sites.copy()
 
@@ -51,20 +55,11 @@ if wc is not None:
     static = static.merge(
         wc[["site_id", "BIO1", "BIO4", "BIO12", "BIO15"]],
         on="site_id",
-        how="left"
+        how="left",
+        validate="one_to_one"
     )
 else:
-    say("WorldClim file not found; static table will contain site information only.")
-
-# ---- 1b. Monthly WorldClim climate normals -----------------------------------
-
-monthly_climate = read_if(
-    EXT / "worldclim" / "worldclim_monthly_normals_my_sites.csv"
-)
-
-if monthly_climate is not None:
-    print(monthly_climate.head())
-    print(monthly_climate.columns.tolist())
+    say("WorldClim BIO file not found; static table contains site information only.")
 
 static.to_csv(OUT / "site_static.csv", index=False)
 
@@ -100,6 +95,7 @@ for zf in sorted(Path("data/raw").glob("*FLUXNET*.zip")):
         dd = [n for n in z.namelist() if "FLUXMET_DD" in n]
 
         if not dd:
+            say(f"No FLUXMET_DD file found in {zf.name}")
             continue
 
         with z.open(dd[0]) as f:
@@ -139,14 +135,46 @@ if vi is not None:
     daily = daily.merge(
         vi_daily,
         on=["site_id", "date"],
-        how="left"
+        how="left",
+        validate="one_to_one"
     )
 
 else:
     say("MODIS file not found; daily table will not contain NDVI/EVI.")
 
 
-# ---- 4. Save ------------------------------------------------------------------
+# ---- 4. Monthly WorldClim climate normals ------------------------------------
+
+monthly_climate = read_if(
+    EXT / "worldclim" / "worldclim_monthly_normals_my_sites.csv"
+)
+
+if monthly_climate is not None:
+
+    # Check that there is only one row per tower and month
+    monthly_climate["month"] = monthly_climate["month"].astype(int)
+
+    if monthly_climate.duplicated(["site_id", "month"]).any():
+        raise ValueError("Duplicate site_id/month combinations in WorldClim data.")
+
+    # Extract calendar month from daily dates
+    daily["month"] = daily["date"].dt.month
+
+    # Join long-term monthly temperature and precipitation normals
+    daily = daily.merge(
+        monthly_climate[["site_id", "month", "tavg", "prec"]],
+        on=["site_id", "month"],
+        how="left",
+        validate="many_to_one"
+    )
+
+    daily = daily.drop(columns="month")
+
+else:
+    say("WorldClim monthly climate file not found; tavg and prec not added.")
+
+
+# ---- 5. Save ------------------------------------------------------------------
 
 daily = daily.sort_values(["site_id", "date"])
 
@@ -155,6 +183,7 @@ daily.to_csv(OUT / "site_daily.csv", index=False)
 say(
     f"site_daily.csv: {len(daily)} tower-days x {daily.shape[1]} columns\n"
     "    GPP/NEE/RECO: g C m-2 d-1; LE: W m-2.\n"
-    "    MODIS NDVI/EVI: interpolated from 16-day composites."
+    "    MODIS NDVI/EVI: interpolated from 16-day composites.\n"
+    "    WorldClim tavg: long-term monthly temperature normals (°C).\n"
+    "    WorldClim prec: long-term monthly precipitation normals (mm/month)."
 )
-
