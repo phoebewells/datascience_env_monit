@@ -56,6 +56,16 @@ if wc is not None:
 else:
     say("WorldClim file not found; static table will contain site information only.")
 
+# ---- 1b. Monthly WorldClim climate normals -----------------------------------
+
+monthly_climate = read_if(
+    EXT / "worldclim" / "worldclim_monthly_normals_my_sites.csv"
+)
+
+if monthly_climate is not None:
+    print(monthly_climate.head())
+    print(monthly_climate.columns.tolist())
+
 static.to_csv(OUT / "site_static.csv", index=False)
 
 say(f"site_static.csv: {len(static)} towers x {static.shape[1]} columns")
